@@ -1,0 +1,44 @@
+name: Build Windows app
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+    branches: [windows-exe-build]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install PyQt5 opencv-python-headless numpy pillow onnx "onnxruntime>=1.18,<2" tqdm colorama ffmpeg-python pyinstaller
+      - name: Build
+        run: pyinstaller SafeVisionBatch.spec --noconfirm
+      - name: Smoke test (exe acts as interpreter and processes an image)
+        shell: pwsh
+        run: |
+          $root = (Get-Location).Path
+          $exe = "$root\dist\SafeVisionBatch\SafeVisionEngine.exe"
+          $int = "$root\dist\SafeVisionBatch\_internal"
+          if (-not (Test-Path $int)) { $int = "$root\dist\SafeVisionBatch" }
+          python -c "import numpy,cv2; cv2.imwrite(r'$root\smoke.jpg',(numpy.random.rand(240,320,3)*255).astype('uint8'))"
+          Set-Content -Path "$root\diag.py" -Value "import sys, numpy, cv2, onnxruntime, onnx; print('imports ok', onnxruntime.__version__, onnxruntime.get_available_providers(), flush=True)"
+          $p = Start-Process $exe -ArgumentList "$root\diag.py" -Wait -PassThru -NoNewWindow -RedirectStandardOutput diag.log -RedirectStandardError diag.err
+          Get-Content diag.log; Get-Content diag.err
+          if ($p.ExitCode -ne 0) { throw "import diagnostic failed (exit $($p.ExitCode))" }
+          $p = Start-Process $exe -ArgumentList "$int\safeVisionCLI.py","process","$root\smoke.jpg","-o","$root\smoke_out.jpg","--detectors","nude" -Wait -PassThru -NoNewWindow -RedirectStandardOutput smoke.log -RedirectStandardError smoke.err
+          Get-Content smoke.log; Get-Content smoke.err
+          if ($p.ExitCode -ne 0 -or -not (Test-Path "$root\smoke_out.jpg")) { throw "smoke test failed (exit $($p.ExitCode))" }
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path dist\SafeVisionBatch -DestinationPath SafeVisionBatch-Windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SafeVisionBatch-Windows
+          path: SafeVisionBatch-Windows.zip
